@@ -82,14 +82,31 @@ void main() {
     final normalizer = TmuxOutputNormalizer();
     final input =
         '\x1b]10;?\x1b\\'
+        '\x1b]10;?;?;?\x1b\\'
+        '\x1b]10;;?\x07'
         '\x1b]11;?\x07'
         '\x1b]4;0;?\x1b\\'
+        '\x1b[?996n'
+        '\x1b[?2031\$p'
+        '\x1b[4\$p'
+        '\x1b[?2031h'
+        '\x1b[?2031l'
         '\x1bP+q6b69747ty\x1b\\'
         '\x1bP\$qm\x1b\\'
         '\x1b[18t'
         '\x1b[?u';
 
     expect(normalizer(utf8.encode(input)), isEmpty);
+  });
+
+  test('strips Mode 2031 from combined DEC mode toggles without dropping peers', () {
+    final normalizer = TmuxOutputNormalizer();
+    final input = '\x1b[?1004;2031;2004h\x1b[?2031;1004l\x1b[!p';
+
+    expect(
+      utf8.decode(normalizer(utf8.encode(input))),
+      '\x1b[?1004;2004h\x1b[?1004l\x1b[!p',
+    );
   });
 
   test('resets a partial sequence at a pane or replay boundary', () {

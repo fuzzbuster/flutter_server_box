@@ -199,9 +199,7 @@ final class TmuxOutputNormalizer {
       if (_control.length < _maxControlBytes) {
         _control.add(byte);
       }
-      if (!_isTerminalQuery(_control)) {
-        output.addAll(_control);
-      }
+      _emitCsi(_control, output);
       _reset();
       return;
     }
@@ -331,9 +329,10 @@ final class TmuxOutputNormalizer {
     }
   }
 
-  bool _isTerminalQuery(List<int> sequence) {
+  void _emitCsi(List<int> sequence, List<int> output) {
     if (sequence.length < 3 || sequence[0] != 0x1b || sequence[1] != 0x5b) {
-      return false;
+      output.addAll(sequence);
+      return;
     }
 
     var at = 2;
@@ -352,7 +351,52 @@ final class TmuxOutputNormalizer {
     final parameters = String.fromCharCodes(
       sequence.getRange(at, parameterEnd),
     );
+    final intermediates = String.fromCharCodes(
+      sequence.getRange(parameterEnd, sequence.length - 1),
+    );
     final finalByte = sequence.last;
+
+    if (_isTerminalQuery(prefix, parameters, intermediates, finalByte)) {
+      return;
+    }
+
+    // DEC Mode 2031 asks the terminal for unsolicited CSI ? 997 ; 1|2 n
+    // updates on dark/light flips. Under tmux control mode, those replies
+    // would be forwarded into whichever pane is active via send-keys.
+    if (prefix == '?' &&
+        intermediates.isEmpty &&
+        (finalByte == 0x68 || finalByte == 0x6c) &&
+        parameters.isNotEmpty) {
+      final parts = parameters.split(';');
+      if (parts.contains('2031')) {
+        final kept = [
+          for (final part in parts)
+            if (part != '2031') part,
+        ];
+        if (kept.isEmpty) return;
+        output
+          ..addAll([0x1b, 0x5b, 0x3f])
+          ..addAll(kept.join(';').codeUnits)
+          ..add(finalByte);
+        return;
+      }
+    }
+
+    output.addAll(sequence);
+  }
+
+  bool _isTerminalQuery(
+    String? prefix,
+    String parameters,
+    String intermediates,
+    int finalByte,
+  ) {
+    final isModeQuery =
+        intermediates == '\$' &&
+        finalByte == 0x70 &&
+        (prefix == null || prefix == '?');
+    if (isModeQuery) return true;
+    if (intermediates.isNotEmpty) return false;
 
     final isAttributesQuery =
         finalByte == 0x63 &&
@@ -360,8 +404,11 @@ final class TmuxOutputNormalizer {
         (parameters.isEmpty || parameters == '0');
     final isStatusQuery =
         finalByte == 0x6e &&
-        (prefix == null || prefix == '?') &&
-        (parameters == '5' || parameters == '6');
+        ((prefix == null && (parameters == '5' || parameters == '6')) ||
+            (prefix == '?' &&
+                (parameters == '5' ||
+                    parameters == '6' ||
+                    parameters == '996')));
     final firstParameter = parameters.split(';').first;
     final isWindowOrTextSizeQuery =
         finalByte == 0x74 &&
@@ -390,7 +437,8 @@ final class TmuxOutputNormalizer {
     final code = separator < 0 ? text : text.substring(0, separator);
     final value = separator < 0 ? '' : text.substring(separator + 1);
     if (const {'10', '11', '12'}.contains(code)) {
-      return value.isEmpty || value.trim() == '?';
+      return value.isEmpty ||
+          value.split(';').any((item) => item.trim() == '?');
     }
     if (code == '4') {
       return value.split(';').any((item) => item.trim() == '?');
